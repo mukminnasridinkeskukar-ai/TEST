@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>TEST Platform — Mengalihkan…</title>
+  <script>
+    // Fallback bila GitHub Pages diset ke "Deploy from a branch (root)".
+    // Workflow resmi (Actions) menyajikan isi folder frontend/, jadi
+    // file ini hanya mencegah README tampil saat setting Pages keliru.
+    var base = location.pathname.replace(/\/index\.html$/, '/').replace(/\/$/, '/');
+    var target = base + 'frontend/index.html';
+    location.replace(target);
+  </script>
+  <meta http-equiv="refresh" content="0; url=frontend/index.html">
+  <style>
+    body { font-family: system-ui, sans-serif; background:#0B1F3A; color:#fff;
+           display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }
+    a { color:#0E7C7B; }
+  </style>
+</head>
+<body>
+  <div style="text-align:center">
+    <h1>TEST Platform</h1>
+    <p>Mengalihkan ke aplikasi…</p>
+    <p>Jika tidak otomatis, <a href="frontend/index.html">klik di sini</a>.</p>
+  </div>
+</body>
+</html>

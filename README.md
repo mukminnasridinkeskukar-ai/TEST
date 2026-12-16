@@ -11,7 +11,9 @@ Workers perantara.
 
 ```
 test-platform/
-├─ frontend/                ← Deploy ke GitHub Pages (statis)
+├─ .github/workflows/deploy.yml  ← Workflow Actions: unggah folder frontend/ ke Pages
+├─ index.html                ← Fallback pengalih ke frontend/ (cengkeram README-render)
+├─ frontend/                ← Yang disajikan GitHub Pages (statis)
 │  ├─ index.html            ← 1 shell HTML (muat style.css + app.js + pdf-lib CDN)
 │  ├─ style.css             ← Tema Healthcare Government (navy, teal, putih, abu)
 │  └─ app.js                ← Seluruh logika aplikasi (ES module, ±2760 baris)
@@ -92,34 +94,59 @@ const CONFIG = {
 ## 3. Deploy ke GitHub Pages
 
 1. Push repositori ini ke GitHub.
-2. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-   Tambahkan workflow berikut (`.github/workflows/deploy.yml`) yang mengunggah
-   isi folder `frontend/` sebagai artefak Pages:
+2. Buka **Settings → Pages → Build and deployment**.
+   Set **Source: GitHub Actions** (bukan "Deploy from a branch").
+
+   > ⚠️ Bila Source diset ke *"Deploy from a branch"* dengan folder root,
+   > GitHub akan merender `README.md` (bukan aplikasi) karena tidak ada
+   > `index.html` di root proyek. Workflow Actions adalah satu-satunya
+   > cara yang benar.
+
+3. Workflow `.github/workflows/deploy.yml` sudah disertakan di repo ini.
+   Setiap `push` ke `main` (yang mengubah `frontend/**`) akan otomatis
+   membangun dan men-deploy isi folder `frontend/` ke GitHub Pages.
+
+4. Setelah workflow hijau (Actions tab), akses
+   `https://USERNAME.github.io/REPO/`. Aplikasi TEST akan muncul.
+
+<details>
+<summary>Isi workflow (sudah ada di <code>.github/workflows/deploy.yml</code>)</summary>
 
 ```yaml
 name: Deploy Frontend to Pages
 on:
   push:
     branches: [main]
-    paths: ['frontend/**']
+    paths: ['frontend/**', '.github/workflows/deploy.yml']
+  workflow_dispatch:
 permissions:
   contents: read
   pages: write
   id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: github-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.out.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v4
       - uses: actions/upload-pages-artifact@v3
         with:
           path: frontend
-      - uses: actions/deploy-pages@v4
+      - id: out
+        uses: actions/deploy-pages@v4
 ```
 
-3. Setelah aktif, akses `https://USERNAME.github.io/REPO/`.
+</details>
+
+> Catatan: file `index.html` di root repo hanya pengalih ke
+> `frontend/index.html` — mencegah README tampil bila Pages keliru
+> diset ke root. Tetap pakai workflow di atas untuk hasil yang benar.
 
 ## 4. Inisialisasi akun superadmin pertama
 
