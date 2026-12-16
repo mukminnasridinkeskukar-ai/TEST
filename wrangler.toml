@@ -1,0 +1,17 @@
+# TEST - Konfigurasi Cloudflare Workers (produksi)
+# 1) npm install
+# 2) npx wrangler secret put NEON_DATABASE_URL   # connection string Neon (postgres://...)
+# 3) npx wrangler secret put BOOTSTRAP_TOKEN     # token sekali-pakai untuk akun superadmin pertama
+# 4) set ALLOWED_ORIGINS di bawah = origin GitHub Pages Anda
+# 5) npx wrangler deploy
+name = "test-api-dinkes-kukar"
+main = "worker/src/index.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+# Daftar origin frontend yang diizinkan memanggil API (pisahkan dengan koma).
+# Ganti sesuai URL GitHub Pages Anda, contoh:
+ALLOWED_ORIGINS = "http://localhost:8788,http://127.0.0.1:8788,https://USERNAME.github.io"
+
+[observability]
+enabled = true

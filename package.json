@@ -1,0 +1,21 @@
+{
+  "name": "test-platform",
+  "version": "1.0.0",
+  "description": "TEST (Terpadu Evaluasi Seleksi Tenaga) - Platform penilaian skills test & wawancara seleksi tenaga kesehatan, Dinas Kesehatan Kabupaten Kutai Kartanegara",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node dev/dev-server.js",
+    "test": "node dev/test-e2e.js",
+    "apply-db": "node scripts/apply-sql.js",
+    "backup": "node scripts/backup.js"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.14",
+    "wrangler": "^4.174.0"
+  }
+}
