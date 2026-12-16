@@ -26,7 +26,14 @@
 
 // ─── KONFIGURASI ────────────────────────────────────────────────────────────
 // Ganti dengan connection string Neon Anda (web-only role).
-// Saat pengembangan lokal, isi "dev" untuk memakai mock server di localhost:8788.
+// Saat pengembangan lokal, biarkan "dev" untuk memakai mock server di localhost:8788.
+//
+// Mode DEV otomatis hanya aktif bila:
+//   - NEON_URL === "dev", DAN
+//   - halaman dibuka dari localhost / 127.0.0.1
+// Di lingkungan lain (mis. GitHub Pages) dengan NEON_URL masih "dev", aplikasi
+// menampilkan layar Setup (bukan error koneksi membingungkan) sampai Anda
+// mengisi connection string Neon yang sebenarnya.
 const CONFIG = {
   // Contoh produksi: "postgres://user:pass@ep-xxx.neon.tech/db?sslmode=require"
   // atau "dev" untuk mock server lokal (folder dev/).
@@ -51,17 +58,29 @@ const state = {
 // LAPISAN DATABASE — koneksi Neon (mock atau produksi)
 // ═══════════════════════════════════════════════════════════════════════════
 const DB = (() => {
-  const isDev = CONFIG.NEON_URL === "dev";
+  // Mode DEV hanya valid di lingkungan lokal. Di host lain (GitHub Pages)
+  // dengan NEON_URL === "dev", anggap belum dikonfigurasi → butuh setup.
+  const isLocalhost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
+  const isDev = CONFIG.NEON_URL === "dev" && isLocalhost;
+  // needsSetup = produksi tapi NEON_URL belum diisi (masih "dev" atau kosong)
+  const needsSetup = !isDev && (CONFIG.NEON_URL === "dev" || !CONFIG.NEON_URL);
+
   const endpoint = isDev
     ? "http://localhost:8788/sql"
-    : (() => {
-        const u = new URL(CONFIG.NEON_URL.replace(/^postgres(ql)?:/, "http:"));
-        // Driver Neon mengganti prefix host pertama dengan "api."
-        const host = u.hostname.replace(/^[^.]+\./, "api.");
-        return `https://${host}/sql`;
-      })();
+    : needsSetup
+      ? null
+      : (() => {
+          const u = new URL(CONFIG.NEON_URL.replace(/^postgres(ql)?:/, "http:"));
+          // Driver Neon mengganti prefix host pertama dengan "api."
+          const host = u.hostname.replace(/^[^.]+\./, "api.");
+          return `https://${host}/sql`;
+        })();
 
   async function query(sqlText, params = []) {
+    if (needsSetup) {
+      throw new DbError("NEEDS_SETUP",
+        "Aplikasi belum dikonfigurasi. Isi CONFIG.NEON_URL di app.js dengan connection string Neon.");
+    }
     const headers = { "Content-Type": "application/json" };
     if (!isDev) {
       headers["Neon-Connection-String"] = CONFIG.NEON_URL;
@@ -96,7 +115,7 @@ const DB = (() => {
     return { rows: data.rows || [], rowCount: data.rowCount ?? 0, command: data.command };
   }
 
-  return { query, isDev };
+  return { query, isDev, needsSetup };
 })();
 
 class DbError extends Error {
@@ -1051,7 +1070,44 @@ function wireHeader() {
 }
 
 // ─── Boot ──────────────────────────────────────────────────────────────────
+function renderSetupScreen() {
+  const html = `
+    <div class="app-main">
+      <div class="setup-card">
+        <div class="setup-logo">TEST</div>
+        <h1>Aplikasi belum dikonfigurasi</h1>
+        <p class="setup-sub">Platform TEST — Terpadu Evaluasi Seleksi Tenaga</p>
+        <div class="setup-body">
+          <p>Aplikasi ini berjalan di production (bukan localhost) tetapi
+             <code>CONFIG.NEON_URL</code> masih bernilai <code>"dev"</code>.
+             Sebelum dapat digunakan, hubungkan ke database Neon.</p>
+          <ol>
+            <li>Buat proyek di <a href="https://neon.tech" target="_blank" rel="noopener">neon.tech</a>
+                dan salin connection string (format
+                <code>postgres://user:pass@ep-xxx.neon.tech/db?sslmode=require</code>).</li>
+            <li>Buat role <strong>web-only</strong> dengan hak terbatas
+                (lihat README bagian Keamanan). <em>Jangan</em> pakai role admin.</li>
+            <li>Terapkan <code>database/schema.sql</code> dan <code>database/seed.sql</code>
+                ke Neon via <code>node scripts/apply-sql.js</code>.</li>
+            <li>Edit <code>frontend/app.js</code>, ganti
+                <code>NEON_URL: "dev"</code> dengan connection string Neon Anda.</li>
+            <li>Commit &amp; push ke GitHub. Workflow akan men-deploy ulang
+                secara otomatis.</li>
+          </ol>
+          <p class="setup-note"><span class="conn-dot conn-bad"></span>
+             Setelah konfigurasi, segarkan halaman ini.</p>
+        </div>
+      </div>
+    </div>`;
+  document.getElementById("app-root").innerHTML = html;
+}
+
 async function boot() {
+  // Produksi tapi belum dikonfigurasi → tampilkan layar Setup, jangan coba fetch.
+  if (DB.needsSetup) {
+    renderSetupScreen();
+    return;
+  }
   loadSession();
   // validasi sesi aktif di server
   if (state.sessionToken) {
