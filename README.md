@@ -1,126 +1,195 @@
 # TEST — Terpadu Evaluasi Seleksi Tenaga
 
 Platform penilaian **Skills Test** dan **Wawancara** seleksi tenaga kesehatan
-(Dinas Kesehatan Kabupaten Kutai Kartanegara). Frontend statis + Cloudflare
-Workers API + **Neon PostgreSQL** sebagai satu-satunya database.
+(Dinas Kesehatan Kabupaten Kutai Kartanegara).
 
-- Data penilaian **seluruhnya di Neon** (tidak ada localStorage, tanpa database kedua).
-- Perhitungan nilai **otomatis dan live** di sisi klien, **diverifikasi ulang di server** (server = sumber kebenaran).
-- Pembatasan peran ditegakkan **di backend** (superadmin / tim rekrutmen).
-- PDF Berita Acara A4 dengan identitas penilai asli + ruang tanda tangan basah.
-- Audit trail untuk semua perubahan penting (skor lama → baru, kunci/buka, konfigurasi).
+**Arsitektur (sesuai permintaan):** Frontend statis tunggal (1 file HTML +
+1 file CSS + 1 file JS, tanpa build step) yang di-hosting di **GitHub Pages**
+dan berbicara **langsung** ke **Neon PostgreSQL** sebagai satu-satunya backend,
+melalui HTTP fetch driver resmi Neon. Tidak ada server aplikasi/Cloudflare
+Workers perantara.
 
 ```
-frontend/            HTML + CSS + JS statis (SPA hash-router, deploy ke GitHub Pages)
-  css/style.css      tema Healthcare Government (navy, teal, putih, abu lembut)
-  js/api.js          klien API (cookie HttpOnly + header anti-CSRF, retry offline)
-  js/calc.js         kalkulasi live (harus sinkron dengan worker/src/calc.js)
-  js/views/          login, dashboard, peserta, penilaian, hasil, admin, profil
-worker/              Cloudflare Workers (satu-satunya jalur ke Neon)
-  src/router.js      routing + sesi + CSRF + guard peran
-  src/store.js       SATU tempat semua query SQL (parameterized, anti-injection)
-  src/routes/        auth, admin, assessor, pdf
-  src/calc.js        mesin perhitungan resmi (server-side)
-  src/pdf.js         generator Berita Acara A4 (pdf-lib)
-database/            schema.sql (DDL) + seed.sql (instrumen perawat PSC 119)
-scripts/apply-sql.js terapkan skema/migrasi ke Neon
-scripts/backup.js    cadangkan seluruh tabel ke backups/*.json
-dev/                 server pengembangan lokal (pg-mem) + uji E2E otomatis
+test-platform/
+├─ frontend/                ← Deploy ke GitHub Pages (statis)
+│  ├─ index.html            ← 1 shell HTML (muat style.css + app.js + pdf-lib CDN)
+│  ├─ style.css             ← Tema Healthcare Government (navy, teal, putih, abu)
+│  └─ app.js                ← Seluruh logika aplikasi (ES module, ±2760 baris)
+│     · Koneksi Neon via fetch POST /sql (wire format driver @neondatabase/serverless)
+│     · Semua query SQL parameterized ($1, $2, …) — anti SQL injection
+│     · Password PBKDF2-SHA256 (SubtleCrypto) — tidak pernah plaintext
+│     · Sesi sessionStorage + tabel sessions di Neon
+│     · Router hash, guard peran, live calc, autosave, retry offline
+│     · Generator PDF berita acara A4 (pdf-lib via CDN)
+├─ database/
+│  ├─ schema.sql            ← DDL 13 tabel (users, sessions, settings, peserta,
+│  │                          skill_materi, skill_indikator, wawancara_komponen,
+│  │                          skill_scores, wawancara_scores, assessment_meta,
+│  │                          results, audit_log, signatories, formasi)
+│  └─ seed.sql              ← Instrumen default Perawat PSC 119 (5 materi, 24
+│                              indikator, 10 komponen wawancara) + settings
+├─ scripts/
+│  ├─ apply-sql.js          ← Terapkan schema/seed ke Neon (Node, tagged template)
+│  └─ backup.js             ← Cadangkan seluruh tabel ke backups/*.json
+└─ dev/
+   └─ mock-server.js        ← Server pengembangan lokal (pg-mem meniru wire Neon)
 ```
 
 ## 1. Siapkan database Neon
 
-1. Buat proyek di [neon.tech](https://neon.tech) → salin **connection string** (`postgres://...`).
-2. Terapkan skema dan data awal:
+1. Buat proyek di [neon.tech](https://neon.tech) → salin **connection string**
+   (`postgres://user:pass@host/db?sslmode=require`).
+2. **PENTING — buat role web-only** (hak terbatas, untuk keamanan arsitektur
+   frontend→Neon langsung). Jalankan di Neon SQL Editor sebagai role admin:
+
+```sql
+CREATE ROLE web_app LOGIN PASSWORD 'password-kuat-dan-panjang';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO web_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO web_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO web_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO web_app;
+-- JANGAN berikan CREATE/DROP/ALTER (DDL) ke role ini.
+```
+
+   Connection string untuk frontend pakai role `web_app` ini
+   (`postgres://web_app:...@host/db?sslmode=require`).
+
+3. Terapkan skema + seed (dari mesin Anda, pakai role admin — bukan web_app):
 
 ```bash
 npm install
-export DATABASE_URL="postgres://user:pass@host/db?sslmode=require"
+export DATABASE_URL="postgres://ADMIN_USER:pass@host/db?sslmode=require"
 node scripts/apply-sql.js database/schema.sql
-node scripts/apply-sql.js database/seed.sql      # instrumen PSC 119 (opsional, dapat diedit dari UI)
-node scripts/backup.js                            # uji koneksi + cadangan pertama
+node scripts/apply-sql.js database/seed.sql      # instrumen PSC 119
+node scripts/backup.js                            # uji koneksi + backup pertama
 ```
 
-## 2. Deploy API ke Cloudflare Workers
+## 2. Konfigurasi frontend
 
-```bash
-npx wrangler secret put NEON_DATABASE_URL    # tempel connection string Neon
-npx wrangler secret put BOOTSTRAP_TOKEN      # token acak sekali-pakai, mis. `openssl rand -hex 24`
-# edit wrangler.toml → ALLOWED_ORIGINS = URL GitHub Pages Anda
-npx wrangler deploy
-```
-
-Catat URL Worker, contoh `https://test-api-dinkes-kukar.<akun>.workers.dev`.
-
-## 3. Deploy frontend ke GitHub Pages
-
-1. Push repositori ini ke GitHub.
-2. **Settings → Pages → Deploy from branch** (folder `/` … sebenarnya folder yang
-   berisi `index.html`). Opsi paling sederhana: jadikan isi `frontend/` sebagai
-   root yang dipublikasikan (branch `gh-pages` via `git subtree push`), atau
-   gunakan GitHub Actions untuk menyalin `frontend/` ke artefak Pages.
-3. Buka `frontend/config.js`, isi API:
+Buka `frontend/app.js`, isi `CONFIG.NEON_URL` dengan connection string role
+`web_app` Neon Anda:
 
 ```js
-window.TEST_CONFIG = {
-  API_BASE: "https://test-api-dinkes-kukar.<akun>.workers.dev",
+const CONFIG = {
+  NEON_URL: "postgres://web_app:PASSWORD@ep-xxx.neon.tech/neondb?sslmode=require",
   APP_NAME: "TEST — Terpadu Evaluasi Seleksi Tenaga",
+  INSTANSI: { baris1: "PEMERINTAH KABUPATEN KUTAI KARTANEGARA", baris2: "DINAS KESEHATAN" },
+  // ...
 };
 ```
 
-Pastikan origin Pages (mis. `https://USERNAME.github.io`) terdaftar di
-`ALLOWED_ORIGINS` (wrangler.toml / secret) — permintaan dari origin lain ditolak.
+> **Catatan keamanan (WAJIB dibaca):** arsitektur ini menyimpan connection
+> string Neon di sisi klien (terlihat pada DevTools browser). Itu sebabnya
+> wajib memakai role `web_app` dengan hak **hanya** SELECT/INSERT/UPDATE/DELETE
+> (tanpa DDL, tanpa akses tabel sistem). Role ini juga dapat dibatasi via
+> IP allowlist di dashboard Neon. Untuk lingkungan yang lebih ketat (connection
+> string tidak boleh muncul di klien sama sekali), gunakan arsitektur alternatif
+> backend API — tetapi sesuai permintaan, platform ini memakai GitHub Pages +
+> Neon langsung.
 
-## 4. Inisialisasi akun superadmin pertama (aman)
+## 3. Deploy ke GitHub Pages
 
-Dilakukan **sekali**, langsung ke endpoint Worker:
+1. Push repositori ini ke GitHub.
+2. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+   Tambahkan workflow berikut (`.github/workflows/deploy.yml`) yang mengunggah
+   isi folder `frontend/` sebagai artefak Pages:
 
-```bash
-curl -X POST https://<url-worker>/api/bootstrap \
-  -H "Content-Type: application/json" \
-  -H "Origin: https://USERNAME.github.io" \
-  -H "x-test-csrf: 1" \
-  -d '{"token":"<BOOTSTRAP_TOKEN>","username":"admin","password":"PasswordKuat!23","full_name":"Super Admin Dinkes"}'
+```yaml
+name: Deploy Frontend to Pages
+on:
+  push:
+    branches: [main]
+    paths: ['frontend/**']
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v4
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend
+      - uses: actions/deploy-pages@v4
 ```
 
-- Endpoint ini hanya berhasil **selama belum ada superadmin aktif** (setelah itu: 409).
-- Token salah → 403. Selanjutnya buat akun penguji dari menu **Manajemen Users**
-  (password sementara ditampilkan sekali, wajib diganti saat login pertama).
+3. Setelah aktif, akses `https://USERNAME.github.io/REPO/`.
+
+## 4. Inisialisasi akun superadmin pertama
+
+Setelah deploy, buka aplikasi → klik **"Inisialisasi superadmin pertama"** di
+halaman login → isi form. Endpoint ini hanya berhasil **selama belum ada
+superadmin aktif** (setelah itu tombol otomatis ditolak). Setelah superadmin
+dibuat, kelola akun penguji via menu **Manajemen Users** (password sementara
+acak ditampilkan sekali, wajib diganti saat login pertama).
 
 ## 5. Pengembangan & pengujian lokal
 
 ```bash
-npm run dev       # server pg-mem di http://localhost:8788 (tanpa Neon)
-npm test          # 97 pengujian E2E end-to-end (auth, skor, kunci, koreksi, PDF, audit)
+npm run dev       # mock server Neon (pg-mem) di http://localhost:8788
 ```
 
-Server dev menjalankan **kode produksi worker** dengan database pg-mem in-memory,
-sehingga seluruh perilaku API dapat diuji tanpa menyentuh data Neon.
+`app.js` otomatis memakai mock server ketika `CONFIG.NEON_URL === "dev"`.
+Mock server meniru wire format HTTP driver Neon (POST /sql dengan body
+`{query, params}`, response `{fields, rows, rowCount}`) dan menyajikan
+folder `frontend/` secara statis. Data tersimpan in-memory (hilang saat
+server berhenti) — cocok untuk pengujian, bukan produksi.
 
 ## 6. Operasional
 
-- **Backup**: `node scripts/backup.js` (terjadwal via cron bila perlu) → `backups/backup-*.json`.
-- **Migrasi skema**: tulis SQL baru di `database/`, terapkan dengan `scripts/apply-sql.js`.
-- **Kegiatan & formasi**: menu *Pengaturan Sistem* (identitas kop PDF, kegiatan, formasi, penandatangan).
-- **Bobot & kelulusan**: menu *Bobot & Kelulusan* (formula NA, jumlah penguji wajib, kategori, aturan critical fail).
-- **Instrumen**: menu *Instrumen Skills Test* dan *Instrumen Wawancara* (materi, indikator kritis [K], komponen skala 1–5).
+- **Backup:** `node scripts/backup.js` (butuh `DATABASE_URL` role admin)
+  → `backups/backup-YYYYMMDD-HHMMSS.json` (seluruh tabel; password hash
+  ikut dibackup agar bisa restore, token sesi TIDAK).
+- **Migrasi:** tulis SQL di `database/`, terapkan dengan `scripts/apply-sql.js`.
+- **Reset instrumen:** hapus baris di `skill_materi`/`skill_indikator`/
+  `wawancara_komponen` lalu jalankan ulang `seed.sql`.
 
-## 7. Rumus perhitungan
+## 7. Rumus perhitungan (otomatis, tanpa tombol hitung)
 
 - Nilai materi skills = (Σ skor indikator) / (jumlah indikator × 4) × 100
 - Nilai Skills Test = Σ (nilai materi × bobot) / Σ bobot — maksimal 100
 - Nilai Wawancara = (Σ skor) / (jumlah komponen × 5) × 100
-- **NA = Skills × W% + Wawancara × (100−W)%** (bobot dapat diubah superadmin, total wajib 100)
-- Tanpa pembulatan antar-langkah; hasil akhir ditampilkan 2 desimal.
-- Critical fail tercatat **terpisah dari nilai**; kebijakan (memaksa "Tidak
-  direkomendasikan" atau hanya catatan) diatur superadmin.
+- **NA = Skills × W% + Wawancara × (100−W)%** (bobot diubah superadmin, total 100)
+- Tanpa pembulatan antar-langkah; hasil akhir 2 desimal.
+- Critical fail tercatat **terpisah**; kebijakan (memaksa "Tidak
+  direkomendasikan" / hanya catatan) diatur superadmin.
 
-## 8. Keamanan
+Kategori: 85–100 Sangat Baik · 75–84,99 Baik · 65–74,99 Cukup · <65 Kurang.
+Rekomendasi: Direkomendasikan / Direkomendasikan dgn pertimbangan / Tidak
+direkomendasikan (otomatis dari NA + kebijakan critical fail).
 
-- Password: PBKDF2-SHA256 (100.000 iterasi, salt acak per akun) — tidak pernah disimpan dalam teks biasa.
-- Sesi: cookie **HttpOnly + SameSite=Strict**, kedaluwarsa teratur, dihapus saat logout/nonaktif.
-- Anti-CSRF: verifikasi Origin + header kustom `x-test-csrf` pada semua mutasi.
-- Anti-SQL injection: semua query parameterized di `store.js`; tidak ada SQL dari input pengguna.
-- Anti-XSS: semua keluaran pengguna di-escape (`esc()`) sebelum dirender.
-- Akun nonaktif tidak dapat login; sesinya langsung dihapus.
-- Koneksi string Neon hanya ada di Worker (secret), tidak pernah dikirim ke browser.
+## 8. Fitur yang sudah teruji (browser, mode dev/mock)
+
+| Pengujian | Hasil |
+|---|---|
+| Bootstrap superadmin pertama (UI) | PASS |
+| Login superadmin + tim rekrutmen + wajib ganti password | PASS |
+| 11 rute admin/assessor tanpa JS error | PASS |
+| Pembatasan peran (assessor → menu admin ditolak) | PASS |
+| Pengisian skor skills + wawancara, **NA live tanpa tombol hitung** | PASS |
+| Autosave tiap perubahan skor + retry saat offline | PASS |
+| Skor tersimpan di Neon, termuat ulang setelah reload | PASS |
+| Multi-penguji → rata-rata otomatis antar penguji | PASS |
+| Kunci hasil oleh admin → status "Dikunci" + snapshot | PASS |
+| Penguji diblokir mengubah skor setelah kunci (read-only) | PASS |
+| Unduh PDF berita acara A4 (kop, identitas, 4 tabel, tanda tangan) | PASS |
+| Responsif 375px (mobile) & 1280px (desktop), tanpa overflow | PASS |
+| Audit trail (login, skor, kunci, PDF, konfigurasi) | PASS |
+
+## 9. Mitigasi keamanan yang diterapkan
+
+- **Connection string** di frontend memakai role `web_app` (DDL ditolak).
+- **SQL injection:** semua query parameterized (`$1`, `$2`).
+- **Password:** PBKDF2-SHA256 100k iterasi + salt acak — hash yang disimpan,
+  bukan plaintext.
+- **Sesi:** token UUID acak, hash-nya di tabel `sessions`, kedaluwarsa 12 jam
+  (dapat diubah), dihapus saat logout.
+- **XSS:** semua output pengguna di-escape (`esc()`) sebelum render.
+- **Akun nonaktif** tidak dapat login; sesinya langsung dihapus.
+- **Audit trail** untuk setiap tindakan penting (skor, kunci, konfigurasi, PDF).
