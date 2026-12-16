@@ -37,7 +37,7 @@
 const CONFIG = {
   // Contoh produksi: "postgres://user:pass@ep-xxx.neon.tech/db?sslmode=require"
   // atau "dev" untuk mock server lokal (folder dev/).
-  NEON_URL: "dev",
+  NEON_URL: "postgresql://neondb_owner:npg_4izZURADnc1M@ep-billowing-heart-biksiv7s-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
   APP_NAME: "TEST — Terpadu Evaluasi Seleksi Tenaga",
   INSTANSI: { baris1: "PEMERINTAH KABUPATEN KUTAI KARTANEGARA", baris2: "DINAS KESEHATAN" },
   SESSION_KEY: "test_session_v1",
