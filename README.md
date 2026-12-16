@@ -6,8 +6,16 @@ Platform penilaian **Skills Test** dan **Wawancara** seleksi tenaga kesehatan
 **Arsitektur (sesuai permintaan):** Frontend statis tunggal (1 file HTML +
 1 file CSS + 1 file JS, tanpa build step) yang di-hosting di **GitHub Pages**
 dan berbicara **langsung** ke **Neon PostgreSQL** sebagai satu-satunya backend,
-melalui HTTP fetch driver resmi Neon. Tidak ada server aplikasi/Cloudflare
-Workers perantara.
+melalui driver resmi `@neondatabase/serverless` (diimpor via CDN dari `app.js`,
+bukan di-embed manual). Tidak ada server aplikasi/Cloudflare Workers perantara.
+
+> **Penting (CORS):** Aplikasi memakai driver resmi Neon, **bukan** `fetch`
+> manual. Driver ini sengaja **tidak mengirim header `Content-Type`** pada
+> permintaan ke endpoint `/sql` (browser default ke `text/plain`, yang termasuk
+> "simple header" dan lolos preflight CORS). Bila Anda memakai `fetch` manual
+> dengan `Content-Type: application/json`, Neon akan menolak dengan error:
+> `Request header field content-type is not allowed by Access-Control-Allow-Headers`.
+> Inilah sebabnya driver resmi wajib dipakai.
 
 ```
 test-platform/
@@ -17,7 +25,9 @@ test-platform/
 │  ├─ index.html            ← 1 shell HTML (muat style.css + app.js + pdf-lib CDN)
 │  ├─ style.css             ← Tema Healthcare Government (navy, teal, putih, abu)
 │  └─ app.js                ← Seluruh logika aplikasi (ES module, ±2760 baris)
-│     · Koneksi Neon via fetch POST /sql (wire format driver @neondatabase/serverless)
+│     · Koneksi Neon via driver @neondatabase/serverless (CDN) — neon() fullResults
+│     · Driver omit Content-Type → lolos preflight CORS dari github.io
+│     · Mode DEV (localhost) memakai mock server fetch, mode PRODUKSI memakai driver
 │     · Semua query SQL parameterized ($1, $2, …) — anti SQL injection
 │     · Password PBKDF2-SHA256 (SubtleCrypto) — tidak pernah plaintext
 │     · Sesi sessionStorage + tabel sessions di Neon
@@ -220,3 +230,37 @@ direkomendasikan (otomatis dari NA + kebijakan critical fail).
 - **XSS:** semua output pengguna di-escape (`esc()`) sebelum render.
 - **Akun nonaktif** tidak dapat login; sesinya langsung dihapus.
 - **Audit trail** untuk setiap tindakan penting (skor, kunci, konfigurasi, PDF).
+
+## 10. Troubleshooting
+
+### Error CORS: `content-type is not allowed by Access-Control-Allow-Headers`
+
+**Penyebab:** Aplikasi memakai `fetch` manual dengan header
+`Content-Type: application/json` ke endpoint Neon `/sql`. Neon mengizinkan
+header `Neon-*` di preflight, tetapi **tidak** mengizinkan `content-type`.
+
+**Solusi (sudah diterapkan):** Aplikasi memakai **driver resmi**
+`@neondatabase/serverless` via CDN, yang sengaja **tidak mengirim**
+`Content-Type` (browser default `text/plain` = simple header → lolos preflight).
+
+Jika error muncul lagi setelah Anda mengedit `app.js`:
+1. Pastikan blok `query()` mode PRODUKSI memakai `sql(sqlText, params, {fullResults:true})`
+   dari `neon()` — **bukan** `fetch()` manual.
+2. Jangan tambahkan `headers: {"Content-Type": ...}` pada panggilan ke Neon.
+3. Path DEV (mock server localhost:8788) boleh memakai `Content-Type` karena
+   server lokal tidak menerapkan CORS.
+
+### Aplikasi menampilkan layar "belum dikonfigurasi"
+
+**Penyebab:** `CONFIG.NEON_URL` masih `"dev"` tetapi halaman dibuka dari host
+non-localhost (mis. `github.io`).
+
+**Solusi:** Isi `CONFIG.NEON_URL` di `frontend/app.js` dengan connection string
+Neon (role `web_app`), commit & push. Workflow akan men-deploy ulang otomatis.
+
+### `ERR_CONNECTION_REFUSED` di `localhost:8788`
+
+**Penyebab:** Mode DEV aktif (host = localhost, `NEON_URL = "dev"`) tetapi mock
+server belum dijalankan.
+
+**Solusi:** Jalankan `npm run dev` di folder `test-platform/`.

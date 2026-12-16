@@ -57,6 +57,16 @@ const state = {
 // ═══════════════════════════════════════════════════════════════════════════
 // LAPISAN DATABASE — koneksi Neon (mock atau produksi)
 // ═══════════════════════════════════════════════════════════════════════════
+//
+// PRODUKSI: memakai driver resmi @neondatabase/serverless via CDN (import ES
+// module). Driver ini terhubung ke endpoint Neon /sql TANPA header Content-Type
+// (browser default ke text/plain = "simple header"), sehingga lolos preflight
+// CORS dari origin mana pun (termasuk github.io). Ini memperbaiki error:
+//   "Request header field content-type is not allowed by Access-Control-Allow-Headers"
+// yang muncul bila kita fetch manual dengan Content-Type: application/json.
+//
+// DEV (localhost): memakai mock server di http://localhost:8788/sql (pg-mem)
+// dengan format response identik {fields, rows, rowCount, command}.
 const DB = (() => {
   // Mode DEV hanya valid di lingkungan lokal. Di host lain (GitHub Pages)
   // dengan NEON_URL === "dev", anggap belum dikonfigurasi → butuh setup.
@@ -65,57 +75,98 @@ const DB = (() => {
   // needsSetup = produksi tapi NEON_URL belum diisi (masih "dev" atau kosong)
   const needsSetup = !isDev && (CONFIG.NEON_URL === "dev" || !CONFIG.NEON_URL);
 
-  const endpoint = isDev
-    ? "http://localhost:8788/sql"
-    : needsSetup
-      ? null
-      : (() => {
-          const u = new URL(CONFIG.NEON_URL.replace(/^postgres(ql)?:/, "http:"));
-          // Driver Neon mengganti prefix host pertama dengan "api."
-          const host = u.hostname.replace(/^[^.]+\./, "api.");
-          return `https://${host}/sql`;
-        })();
+  // Endpoint mock server (hanya dipakai di mode DEV)
+  const mockEndpoint = "http://localhost:8788/sql";
+
+  // Executor Neon untuk produksi — dibuat malas (lazy) saat query pertama,
+  // setelah modul driver selesai diimpor. Memakai fullResults agar return
+  // shape {rows, rowCount, command} konsisten dengan mock server.
+  let neonSql = null;       // function dari neon()
+  let driverLoading = null; // promise import driver
+
+  async function getNeonSql() {
+    if (neonSql) return neonSql;
+    if (!driverLoading) {
+      driverLoading = import(
+        /* @vite-ignore */
+        "https://unpkg.com/@neondatabase/serverless@1.2.2/index.mjs"
+      ).then((mod) => {
+        const { neon } = mod;
+        // fullResults:true → return {rows, rowCount, command, fields}
+        // fetchConnectionCache:true → driver memakai cache koneksi (default aktif)
+        neonSql = neon(CONFIG.NEON_URL, { fullResults: true });
+        return neonSql;
+      });
+    }
+    return driverLoading;
+  }
 
   async function query(sqlText, params = []) {
     if (needsSetup) {
       throw new DbError("NEEDS_SETUP",
         "Aplikasi belum dikonfigurasi. Isi CONFIG.NEON_URL di app.js dengan connection string Neon.");
     }
-    const headers = { "Content-Type": "application/json" };
-    if (!isDev) {
-      headers["Neon-Connection-String"] = CONFIG.NEON_URL;
-      headers["Neon-Raw-Text-Output"] = "true";
-      headers["Neon-Array-Mode"] = "false";
-    }
-    let res;
-    try {
-      res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ query: sqlText, params }),
-      });
-    } catch (e) {
-      throw new DbError("NETWORK", "Tidak dapat menghubungi server database. Periksa koneksi internet.");
-    }
-    if (!res.ok) {
-      let msg = "Kesalahan database (HTTP " + res.status + ")";
+
+    // ── Mode DEV: fetch ke mock server ──
+    if (isDev) {
+      let res;
       try {
-        const j = await res.json();
-        if (j.message) msg = j.message;
-        if (res.status === 400 && /unique constraint|duplicate key/i.test(j.message || "")) {
-          throw new DbError("CONFLICT", "Data sudah ada (duplikat).");
+        res = await fetch(mockEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: sqlText, params }),
+        });
+      } catch (e) {
+        throw new DbError("NETWORK",
+          "Tidak dapat menghubungi mock server. Jalankan: npm run dev (di localhost:8788).");
+      }
+      if (!res.ok) {
+        let msg = "Kesalahan mock database (HTTP " + res.status + ")";
+        try {
+          const j = await res.json();
+          if (j.message) msg = j.message;
+          if (res.status === 400 && /unique constraint|duplicate key/i.test(j.message || "")) {
+            throw new DbError("CONFLICT", "Data sudah ada (duplikat).");
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof DbError) throw parseErr;
         }
-      } catch (parseErr) {
-        if (parseErr instanceof DbError) throw parseErr;
+        throw new DbError("DB_ERROR", msg);
+      }
+      const data = await res.json();
+      return { rows: data.rows || [], rowCount: data.rowCount ?? 0, command: data.command };
+    }
+
+    // ── Mode PRODUKSI: driver resmi Neon (lolos CORS) ──
+    let sql;
+    try {
+      sql = await getNeonSql();
+    } catch (e) {
+      throw new DbError("NETWORK",
+        "Gagal memuat driver Neon. Periksa koneksi internet atau CDN unpkg.com.");
+    }
+    try {
+      // neon(sqlText, params, opts) — driver handle $1 binding & preflight
+      const result = await sql(sqlText, params, { fullResults: true });
+      return {
+        rows: result.rows || [],
+        rowCount: result.rowCount ?? 0,
+        command: result.command,
+      };
+    } catch (e) {
+      // Error driver Neon: punya .code / .message
+      const msg = (e && e.message) ? e.message : String(e);
+      if (/unique constraint|duplicate key/i.test(msg)) {
+        throw new DbError("CONFLICT", "Data sudah ada (duplikat).");
+      }
+      if (/ECONNREFUSED|fetch|network|Failed to fetch/i.test(msg)) {
+        throw new DbError("NETWORK", "Tidak dapat menghubungi Neon. Periksa koneksi internet.");
       }
       throw new DbError("DB_ERROR", msg);
     }
-    const data = await res.json();
-    // Response Neon tunggal: {fields, rows, rowCount, command}
-    return { rows: data.rows || [], rowCount: data.rowCount ?? 0, command: data.command };
   }
 
-  return { query, isDev, needsSetup };
+  return { query, isDev, needsSetup, getNeonSql };
 })();
 
 class DbError extends Error {
@@ -2815,4 +2866,7 @@ async function generateAndDownloadPdf(pesertaId, fallbackName, fallbackReg) {
   await audit("PDF_GENERATED", "peserta", pesertaId, { reg_no: fallbackReg });
 }
 
-console.log("[TEST] app.js dimuat. Mode:", DB.isDev ? "DEV (mock)" : "PRODUKSI (Neon)");
+console.log("[TEST] app.js dimuat. Mode:",
+  DB.isDev ? "DEV (mock server localhost:8788)"
+  : DB.needsSetup ? "PRODUKSI-BELUM-KONFIGURASI (layar setup)"
+  : "PRODUKSI (Neon via driver @neondatabase/serverless)");
